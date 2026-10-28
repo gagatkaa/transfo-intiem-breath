@@ -1,0 +1,28 @@
+name: Research
+description: A question to investigate (theme, audience, tech, references)
+labels: ["research"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Research question
+      description: What do we want to find out?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it matters
+      description: Which decision does this help us make?
+    validations:
+      required: true
+  - type: textarea
+    id: method
+    attributes:
+      label: Method
+      description: Desk research, interview, user test, technical spike...
+  - type: textarea
+    id: findings
+    attributes:
+      label: Findings
+      description: Fill in when done, or link to the write-up in docs/research.

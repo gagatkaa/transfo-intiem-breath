@@ -1,0 +1,64 @@
+# Creates or updates the repo's labels and sprint milestones.
+# Runs when this file changes, or manually from the Actions tab.
+name: Repo setup
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/repo-setup.yml]
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const labels = [
+              { name: 'design',   color: 'd946ef', description: 'Visual identity, sketches, assets' },
+              { name: 'ux',       color: '0ea5e9', description: 'Interaction, flow, user testing' },
+              { name: 'code',     color: '22c55e', description: 'Software, hardware, prototypes' },
+              { name: 'research', color: 'f59e0b', description: 'Theme, audience and tech research' },
+              { name: 'task',     color: 'cbd5e1', description: 'A piece of work' },
+              { name: 'bug',      color: 'ef4444', description: "Something doesn't work" },
+              { name: 'docs',     color: '64748b', description: 'Documentation and deliverables' },
+              { name: 'client',   color: '8b5cf6', description: 'Needs input from or contact with the client' },
+              { name: 'blocked',  color: '111827', description: 'Waiting on something else' },
+            ];
+            const milestones = [
+              { title: 'Sprint 1 · Pitch deck',    due_on: '2026-11-01T21:00:00Z', description: 'concept.pdf + pitchdeck.mp4 to the client. Peer feedback on Fri 30 Oct.' },
+              { title: 'Sprint 2 · Project pitch', due_on: '2026-11-20T21:00:00Z', description: 'Round table: presentation.pdf, first design and prototype work, client feedback handled.' },
+              { title: 'Sprint 3 · Test moment',   due_on: '2026-12-03T21:00:00Z', description: 'Beta prototype tested on campus. XD, DESIGN, DEVELOPMENT zips + PRESENTATION.pdf.' },
+              { title: 'Sprint 4 · Event',         due_on: '2026-12-12T16:00:00Z', description: 'Build on site 7–12 Dec. Transfo Intiem live 17:00–22:00.' },
+            ];
+
+            const { owner, repo } = context.repo;
+
+            const existingLabels = await github.paginate(github.rest.issues.listLabelsForRepo, { owner, repo });
+            for (const label of labels) {
+              if (existingLabels.some(l => l.name === label.name)) {
+                await github.rest.issues.updateLabel({ owner, repo, ...label });
+              } else {
+                await github.rest.issues.createLabel({ owner, repo, ...label });
+              }
+            }
+            // Remove GitHub's default labels that we don't use
+            for (const name of ['documentation', 'duplicate', 'enhancement', 'good first issue', 'help wanted', 'invalid', 'question', 'wontfix']) {
+              if (existingLabels.some(l => l.name === name)) {
+                await github.rest.issues.deleteLabel({ owner, repo, name });
+              }
+            }
+
+            const existingMilestones = await github.paginate(github.rest.issues.listMilestones, { owner, repo, state: 'all' });
+            for (const milestone of milestones) {
+              const found = existingMilestones.find(m => m.title === milestone.title);
+              if (found) {
+                await github.rest.issues.updateMilestone({ owner, repo, milestone_number: found.number, ...milestone });
+              } else {
+                await github.rest.issues.createMilestone({ owner, repo, ...milestone });
+              }
+            }

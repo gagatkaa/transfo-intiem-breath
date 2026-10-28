@@ -11,8 +11,8 @@ We design and build an interactive installation that enchants visitors of all ag
 | Role | Name |
 | --- | --- |
 | Code lead | Agata ([@gagatkaa](https://github.com/gagatkaa)) |
-| Design lead | _TBD_ |
-| UX lead | _TBD_ |
+| Design lead | Jan Rymarski |
+| UX lead | Rafaela |
 
 **Client:** Lokaal Bestuur Zwevegem, in collaboration with vzw Transfo Zwevegem and the Province of West Flanders.
 

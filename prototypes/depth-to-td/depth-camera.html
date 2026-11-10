@@ -206,62 +206,6 @@
     <canvas id="camView"></canvas>
     <canvas id="depthView"></canvas>
   </div>
-<<<<<<< HEAD
-=======
-  <div class="row">
-    <label>View</label>
-    <select id="view">
-      <option value="gray">Depth, grayscale (near = white)</option>
-      <option value="inferno">Depth, heat colors</option>
-      <option value="turbo">Depth, rainbow</option>
-      <option value="mask">Near-zone mask (silhouette)</option>
-    </select>
-  </div>
-  <div class="row">
-    <label>Model resolution <b id="resVal"></b></label>
-    <input id="res" type="range" min="140" max="518" step="14" value="308">
-  </div>
-  <div class="row">
-    <label>Smoothing <b id="smoothVal"></b></label>
-    <input id="smooth" type="range" min="0" max="0.95" step="0.05" value="0.5">
-  </div>
-  <div class="row">
-    <label>Near cut-off (mask) <b id="nearVal"></b></label>
-    <input id="near" type="range" min="0" max="1" step="0.01" value="1">
-  </div>
-  <div class="row">
-    <label>Far cut-off (mask / depth) <b id="farVal"></b></label>
-    <input id="far" type="range" min="0" max="1" step="0.01" value="0.55">
-  </div>
-  <div class="row">
-    <label>Contrast <b id="gammaVal"></b></label>
-    <input id="gamma" type="range" min="0.3" max="3" step="0.05" value="1">
-  </div>
-  <div class="row checks">
-    <label><input id="mirror" type="checkbox" checked> Mirror</label>
-    <label><input id="invert" type="checkbox"> Invert</label>
-    <label><input id="split" type="checkbox"> Show camera</label>
-    <label><input id="clipFar" type="checkbox"> Black past far</label>
-  </div>
-  <div class="row">
-    <label>TouchDesigner link <b id="tdState">off</b></label>
-    <input id="tdUrl" type="text" value="ws://127.0.0.1:9980" spellcheck="false">
-  </div>
-  <div class="row checks">
-    <label><input id="tdOn" type="checkbox"> Send to TD</label>
-    <label><input id="tdCam" type="checkbox" checked> Send camera</label>
-  </div>
-  <div class="row btns">
-    <button id="fsBtn">Fullscreen</button>
-    <button id="snapBtn">Save PNG</button>
-    <button id="hideBtn">Hide panel</button>
-  </div>
-  <div class="hint">
-    <kbd>F</kbd> fullscreen · <kbd>H</kbd> hide/show panel · <kbd>S</kbd> save PNG · <kbd>M</kbd> next view<br>
-    Depth is relative: the closest thing in view is brightest. The near-zone mask turns everything between the two cut-offs white, which works like a depth-sensor trigger zone.
-  </div>
-</div>
->>>>>>> bccf937eed33925618dc607cc335025e8799b25e
 
   <div id="panel">
     <h1>Live Depth Camera</h1>

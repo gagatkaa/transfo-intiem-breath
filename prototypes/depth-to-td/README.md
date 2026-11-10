@@ -6,7 +6,7 @@ A webcam + AI depth model in the browser sends live depth and camera images to T
 
 ```
 webcam ─► depth-camera.html (Depth Anything v2 in Chrome)
-              │  WebSocket ws://localhost:9980
+              │  WebSocket ws://127.0.0.1:9980
               ▼
 TouchDesigner /project1/depth_link
   webserver1 (Web Server DAT) ─► depth_in, cam_in (Script TOPs)
@@ -24,6 +24,11 @@ TouchDesigner /project1/depth_link
 2. **Browser:** open `depth-camera.html` in Chrome or Edge, press **Start** and allow the camera.
 3. Tick **Send to TD**. The label switches to *connected*, and `depth_in`, `cam_in` and `out1` start updating.
 4. Walk towards the camera. When enough of the image is "near", the fireflies fly to you.
+
+## Troubleshooting
+
+- **Page keeps saying "waiting for TD…"**: open `http://127.0.0.1:9980` in Chrome. If it says "depth_link is running", TD is fine and the page address is the problem: use `ws://127.0.0.1:9980`, not `localhost`. On Windows, `localhost` can resolve to IPv6, where TD isn't listening. If the tab can't connect, the build script hasn't run or `webserver1` is not Active.
+- Allow TouchDesigner through the Windows firewall when asked.
 
 ## What gets sent
 

@@ -98,12 +98,14 @@ def onCook(scriptOp):
 
 FIREFLIES = r'''
 # Script TOP: fireflies that drift through the dark and gather on visitors.
-# Tweak the values below and the Script TOP picks them up on the next frame.
+# The main settings are sliders on the depth_link box (Fireflies page); the values
+# below are only defaults used when those sliders are missing.
 import math
 import numpy as np
 
 W, H = 960, 540          # output size (free TD licence: keep each image <= 1280x1280)
 COUNT = 400              # number of fireflies
+DOT = 2                  # size of one firefly in pixels (glow size is the "size" of the glow Blur TOP)
 NEAR = 0.55              # depth 0..1 (1 = closest) that counts as "someone is here"
 MIN_PRESENCE = 0.01      # share of the image that must be "near" before fireflies react
 PULL = 0.0025            # how strongly fireflies fly to a visitor
@@ -115,6 +117,20 @@ FOREST = np.array([0.03, 0.10, 0.06], dtype=np.float32)  # tint for the depth si
 
 def onSetupParameters(scriptOp):
 	return
+
+def _read_sliders():
+	# take the slider values from the Fireflies page of the depth_link box
+	global COUNT, DOT, NEAR, PULL, WANDER, BREATH_SECONDS
+	p = parent().par
+	def get(name, default):
+		par = getattr(p, name, None)
+		return par.eval() if par is not None else default
+	COUNT = max(1, int(get('Count', COUNT)))
+	DOT = max(1, int(get('Dot', DOT)))
+	NEAR = float(get('Near', NEAR))
+	PULL = 0.005 * float(get('Pull', PULL / 0.005))
+	WANDER = 0.003 * float(get('Wander', WANDER / 0.003))
+	BREATH_SECONDS = max(0.5, float(get('Breath', BREATH_SECONDS)))
 
 def _state():
 	s = parent().fetch('ff_state', None, search=False)
@@ -132,24 +148,28 @@ def _state():
 	return s
 
 def onCook(scriptOp):
+	_read_sliders()
 	s = _state()
 	rng = s['rng']
 	t = absTime.seconds
 
-	depth = parent().fetch('depth', None, search=False)
+	# depth comes from the depth_source TOP: red channel, 0..1, 1 = closest.
+	# Feed it from depth_in (browser) now, from a Kinect TOP later.
+	src = op('depth_source')
+	depth = src.numpyArray(delayed=True) if src is not None else None
 	img = np.zeros((H, W, 4), np.float32)
 	img[..., 3] = 1.0
 
 	near_xy = None
-	if depth is not None:
+	if depth is not None and depth.size:
 		d = depth[..., 0]
 		dh, dw = d.shape
 		# faint forest-coloured silhouette of the depth image as background
 		ys = (np.arange(H) * dh // H)
 		xs = (np.arange(W) * dw // W)
-		bg = d[ys][:, xs].astype(np.float32) / 255.0
+		bg = np.clip(d[ys][:, xs], 0.0, 1.0).astype(np.float32)
 		img[..., :3] = bg[..., None] * FOREST
-		ny, nx = np.nonzero(d >= NEAR * 255)
+		ny, nx = np.nonzero(d >= NEAR)
 		if len(nx) >= MIN_PRESENCE * d.size:
 			near_xy = np.stack([(nx + 0.5) / dw, (ny + 0.5) / dh], axis=1).astype(np.float32)
 
@@ -174,11 +194,12 @@ def onCook(scriptOp):
 	glow = 0.5 + 0.5 * np.sin(t * s['rate'] * 2.0 + s['phase'])
 	bright = (0.25 + 0.55 * glow + 0.2 * breath) * (1.3 if near_xy is not None else 0.8)
 
-	px = np.clip((pos[:, 0] * (W - 2)).astype(int), 0, W - 2)
-	py = np.clip((pos[:, 1] * (H - 2)).astype(int), 0, H - 2)
+	dot = max(1, int(DOT))
+	px = np.clip((pos[:, 0] * (W - dot)).astype(int), 0, W - dot)
+	py = np.clip((pos[:, 1] * (H - dot)).astype(int), 0, H - dot)
 	rgb = bright[:, None] * COLOR
-	for oy in (0, 1):
-		for ox in (0, 1):
+	for oy in range(dot):
+		for ox in range(dot):
 			np.add.at(img[..., :3], (py + oy, px + ox), rgb)
 
 	np.clip(img, 0.0, 1.0, out=img)
@@ -235,6 +256,9 @@ stats = make(constantCHOP, 'stats', 2, 0,
 # depth + camera images
 make(textDAT, 'depth_script', 0, 1, image_script('depth'))
 depth_in = make(scriptTOP, 'depth_in', 1, 1, callbacks='depth_script')
+# the one place the fireflies read depth from: swap its input for a Kinect later
+depth_source = make(nullTOP, 'depth_source', 2, 1)
+wire(depth_in, depth_source)
 make(textDAT, 'cam_script', 0, 2, image_script('cam'))
 cam_in = make(scriptTOP, 'cam_in', 1, 2, callbacks='cam_script')
 
@@ -242,6 +266,10 @@ cam_in = make(scriptTOP, 'cam_in', 1, 2, callbacks='cam_script')
 make(textDAT, 'ff_script', 0, 3, FIREFLIES)
 ff = make(scriptTOP, 'fireflies', 1, 3, callbacks='ff_script')
 glow = make(blurTOP, 'glow', 2, 3, size=14)
+try:
+	glow.par.size.expr = "parent().par.Glow"
+except Exception as e:
+	problems.append('glow.size: %s' % e)
 wire(ff, glow)
 mix = make(compositeTOP, 'mix', 3, 3, operand='add')
 wire(glow, mix)
@@ -251,6 +279,26 @@ wire(mix, out)
 
 # an Execute DAT holds its own script
 make(executeDAT, 'ticker', 0, 4, TICKER, framestart=True, active=True)
+
+# sliders on the depth_link box: click it and look at the "Fireflies" parameter page
+page = net.appendCustomPage('Fireflies')
+def slider(kind, name, label, default, lo, hi):
+	try:
+		p = (page.appendInt if kind == 'int' else page.appendFloat)(name, label=label)[0]
+		p.default = default
+		p.val = default
+		p.normMin, p.normMax = lo, hi
+		p.clampMin = True
+		p.min = lo
+	except Exception as e:
+		problems.append('slider %s: %s' % (name, e))
+slider('int', 'Count', 'Number of fireflies', 400, 1, 2000)
+slider('int', 'Dot', 'Firefly size (px)', 2, 1, 10)
+slider('float', 'Glow', 'Glow size', 14, 0, 60)
+slider('float', 'Near', 'Near threshold (1 = closest)', 0.55, 0, 1)
+slider('float', 'Pull', 'Pull to visitors', 0.5, 0, 1)
+slider('float', 'Wander', 'Flutter', 0.4, 0, 1)
+slider('float', 'Breath', 'Breath length (s)', 5, 1, 15)
 
 out.viewer = True
 depth_in.viewer = True

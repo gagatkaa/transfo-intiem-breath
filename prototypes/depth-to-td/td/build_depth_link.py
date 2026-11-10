@@ -98,7 +98,8 @@ def onCook(scriptOp):
 
 FIREFLIES = r'''
 # Script TOP: fireflies that drift through the dark and gather on visitors.
-# Tweak the values below and the Script TOP picks them up on the next frame.
+# The main settings are sliders on the depth_link box (Fireflies page); the values
+# below are only defaults used when those sliders are missing.
 import math
 import numpy as np
 
@@ -117,6 +118,20 @@ FOREST = np.array([0.03, 0.10, 0.06], dtype=np.float32)  # tint for the depth si
 def onSetupParameters(scriptOp):
 	return
 
+def _read_sliders():
+	# take the slider values from the Fireflies page of the depth_link box
+	global COUNT, DOT, NEAR, PULL, WANDER, BREATH_SECONDS
+	p = parent().par
+	def get(name, default):
+		par = getattr(p, name, None)
+		return par.eval() if par is not None else default
+	COUNT = max(1, int(get('Count', COUNT)))
+	DOT = max(1, int(get('Dot', DOT)))
+	NEAR = float(get('Near', NEAR))
+	PULL = 0.005 * float(get('Pull', PULL / 0.005))
+	WANDER = 0.003 * float(get('Wander', WANDER / 0.003))
+	BREATH_SECONDS = max(0.5, float(get('Breath', BREATH_SECONDS)))
+
 def _state():
 	s = parent().fetch('ff_state', None, search=False)
 	if s is None or len(s['pos']) != COUNT:
@@ -133,6 +148,7 @@ def _state():
 	return s
 
 def onCook(scriptOp):
+	_read_sliders()
 	s = _state()
 	rng = s['rng']
 	t = absTime.seconds
@@ -250,6 +266,10 @@ cam_in = make(scriptTOP, 'cam_in', 1, 2, callbacks='cam_script')
 make(textDAT, 'ff_script', 0, 3, FIREFLIES)
 ff = make(scriptTOP, 'fireflies', 1, 3, callbacks='ff_script')
 glow = make(blurTOP, 'glow', 2, 3, size=14)
+try:
+	glow.par.size.expr = "parent().par.Glow"
+except Exception as e:
+	problems.append('glow.size: %s' % e)
 wire(ff, glow)
 mix = make(compositeTOP, 'mix', 3, 3, operand='add')
 wire(glow, mix)
@@ -259,6 +279,26 @@ wire(mix, out)
 
 # an Execute DAT holds its own script
 make(executeDAT, 'ticker', 0, 4, TICKER, framestart=True, active=True)
+
+# sliders on the depth_link box: click it and look at the "Fireflies" parameter page
+page = net.appendCustomPage('Fireflies')
+def slider(kind, name, label, default, lo, hi):
+	try:
+		p = (page.appendInt if kind == 'int' else page.appendFloat)(name, label=label)[0]
+		p.default = default
+		p.val = default
+		p.normMin, p.normMax = lo, hi
+		p.clampMin = True
+		p.min = lo
+	except Exception as e:
+		problems.append('slider %s: %s' % (name, e))
+slider('int', 'Count', 'Number of fireflies', 400, 1, 2000)
+slider('int', 'Dot', 'Firefly size (px)', 2, 1, 10)
+slider('float', 'Glow', 'Glow size', 14, 0, 60)
+slider('float', 'Near', 'Near threshold (1 = closest)', 0.55, 0, 1)
+slider('float', 'Pull', 'Pull to visitors', 0.5, 0, 1)
+slider('float', 'Wander', 'Flutter', 0.4, 0, 1)
+slider('float', 'Breath', 'Breath length (s)', 5, 1, 15)
 
 out.viewer = True
 depth_in.viewer = True

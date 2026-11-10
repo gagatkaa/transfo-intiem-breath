@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Depth Camera</title>
+<style>
+  :root {
+    --bg: #000;
+    --panel: rgba(18, 18, 22, 0.86);
+    --text: #eceae4;
+    --muted: #9b988f;
+    --accent: #f2b45a;
+    --line: rgba(255, 255, 255, 0.12);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: flex; }
+  #stage canvas { flex: 1; width: 100%; height: 100%; object-fit: contain; display: block; min-width: 0; }
+  #stage #camView { display: none; }
+  body.split #stage #camView { display: block; }
+  #panel { position: fixed; top: 12px; left: 12px; width: 280px; max-height: calc(100% - 24px); overflow: auto;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
+    backdrop-filter: blur(8px); }
+  body.hide-ui #panel, body.hide-ui #stats { display: none; }
+  h1 { font-size: 14px; margin: 0 0 8px; letter-spacing: .02em; }
+  .row { margin: 9px 0; }
+  .row label { display: flex; justify-content: space-between; color: var(--muted); margin-bottom: 3px; }
+  .row label b { color: var(--text); font-weight: 500; }
+  input[type=range], select, input[type=text] { width: 100%; }
+  select, button, input[type=text] { background: #26262c; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); color: #1a1408; border-color: transparent; font-weight: 600; width: 100%; padding: 8px; }
+  .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+  .row.checks label { display: flex; justify-content: flex-start; gap: 6px; align-items: center; color: var(--text); margin: 0; }
+  .btns { display: flex; gap: 6px; flex-wrap: wrap; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+  kbd { background: #2c2c33; border-radius: 4px; padding: 0 5px; font-size: 11px; }
+  #status { color: var(--accent); margin: 6px 0; min-height: 18px; white-space: pre-wrap; }
+  #stats { position: fixed; right: 12px; top: 12px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 10px; font-variant-numeric: tabular-nums; color: var(--muted); }
+  #stats b { color: var(--text); font-weight: 500; }
+  #bar { height: 4px; background: #2c2c33; border-radius: 2px; overflow: hidden; margin-top: 4px; }
+  #bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="camView"></canvas>
+  <canvas id="depthView"></canvas>
+</div>
+
+<div id="panel">
+  <h1>Live Depth Camera</h1>
+  <div id="status">Press Start to load the depth model and open the camera.</div>
+  <div id="bar"><i></i></div>
+  <div class="row"><button id="startBtn" class="primary">Start</button></div>
+
+  <div class="row">
+    <label>Camera</label>
+    <select id="camera"><option value="">Default camera</option></select>
+  </div>
+  <div class="row">
+    <label>View</label>
+    <select id="view">
+      <option value="gray">Depth, grayscale (near = white)</option>
+      <option value="inferno">Depth, heat colors</option>
+      <option value="turbo">Depth, rainbow</option>
+      <option value="mask">Near-zone mask (silhouette)</option>
+    </select>
+  </div>
+  <div class="row">
+    <label>Model resolution <b id="resVal"></b></label>
+    <input id="res" type="range" min="140" max="518" step="14" value="308">
+  </div>
+  <div class="row">
+    <label>Smoothing <b id="smoothVal"></b></label>
+    <input id="smooth" type="range" min="0" max="0.95" step="0.05" value="0.5">
+  </div>
+  <div class="row">
+    <label>Near cut-off (mask) <b id="nearVal"></b></label>
+    <input id="near" type="range" min="0" max="1" step="0.01" value="1">
+  </div>
+  <div class="row">
+    <label>Far cut-off (mask / depth) <b id="farVal"></b></label>
+    <input id="far" type="range" min="0" max="1" step="0.01" value="0.55">
+  </div>
+  <div class="row">
+    <label>Contrast <b id="gammaVal"></b></label>
+    <input id="gamma" type="range" min="0.3" max="3" step="0.05" value="1">
+  </div>
+  <div class="row checks">
+    <label><input id="mirror" type="checkbox" checked> Mirror</label>
+    <label><input id="invert" type="checkbox"> Invert</label>
+    <label><input id="split" type="checkbox"> Show camera</label>
+    <label><input id="clipFar" type="checkbox"> Black past far</label>
+  </div>
+  <div class="row">
+    <label>TouchDesigner link <b id="tdState">off</b></label>
+    <input id="tdUrl" type="text" value="ws://localhost:9980" spellcheck="false">
+  </div>
+  <div class="row checks">
+    <label><input id="tdOn" type="checkbox"> Send to TD</label>
+    <label><input id="tdCam" type="checkbox" checked> Send camera</label>
+  </div>
+  <div class="row btns">
+    <button id="fsBtn">Fullscreen</button>
+    <button id="snapBtn">Save PNG</button>
+    <button id="hideBtn">Hide panel</button>
+  </div>
+  <div class="hint">
+    <kbd>F</kbd> fullscreen · <kbd>H</kbd> hide/show panel · <kbd>S</kbd> save PNG · <kbd>M</kbd> next view<br>
+    Depth is relative: the closest thing in view is brightest. The near-zone mask turns everything between the two cut-offs white, which works like a depth-sensor trigger zone.
+  </div>
+</div>
+
+<div id="stats">
+  <div><b id="fps">–</b> fps · <b id="ms">–</b> ms/frame</div>
+  <div><b id="backend">–</b> · <b id="dims">–</b></div>
+  <div>near-zone fill <b id="presence">–</b></div>
+</div>
+
+<video id="video" playsinline muted style="display:none"></video>
+
+<script type="module">
+import { AutoModel, Tensor, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';
+
+const MODEL_ID = 'onnx-community/depth-anything-v2-small';
+env.allowLocalModels = false;
+// The Cache API does not exist on file:// pages; without this check loading would fail there.
+env.useBrowserCache = typeof caches !== 'undefined';
+
+const $ = (id) => document.getElementById(id);
+const video = $('video');
+const depthView = $('depthView'), dctx = depthView.getContext('2d');
+const camView = $('camView'), cctx = camView.getContext('2d');
+const inCanvas = document.createElement('canvas');
+const inCtx = inCanvas.getContext('2d', { willReadFrequently: true });
+const outCanvas = document.createElement('canvas');
+const outCtx = outCanvas.getContext('2d');
+
+const ui = {
+  res: $('res'), smooth: $('smooth'), near: $('near'), far: $('far'), gamma: $('gamma'),
+  mirror: $('mirror'), invert: $('invert'), split: $('split'), clipFar: $('clipFar'),
+  view: $('view'), camera: $('camera'),
+  tdOn: $('tdOn'), tdCam: $('tdCam'), tdUrl: $('tdUrl'),
+};
+const status = (t) => { $('status').textContent = t; };
+const progress = (p) => { $('bar').firstElementChild.style.width = `${Math.round(p * 100)}%`; };
+
+function bindLabel(input, label, fmt = (v) => v) {
+  const upd = () => { $(label).textContent = fmt(input.value); };
+  input.addEventListener('input', upd); upd();
+}
+bindLabel(ui.res, 'resVal', (v) => `${v}px`);
+bindLabel(ui.smooth, 'smoothVal', (v) => Number(v).toFixed(2));
+bindLabel(ui.near, 'nearVal', (v) => Number(v).toFixed(2));
+bindLabel(ui.far, 'farVal', (v) => Number(v).toFixed(2));
+bindLabel(ui.gamma, 'gammaVal', (v) => Number(v).toFixed(2));
+ui.split.addEventListener('change', () => document.body.classList.toggle('split', ui.split.checked));
+
+// ---------- color maps (256-entry RGB lookup tables) ----------
+function buildLUT(fn) {
+  const lut = new Uint8ClampedArray(256 * 3);
+  for (let i = 0; i < 256; i++) {
+    const [r, g, b] = fn(i / 255);
+    lut[i * 3] = r * 255; lut[i * 3 + 1] = g * 255; lut[i * 3 + 2] = b * 255;
+  }
+  return lut;
+}
+function interp(stops) {
+  return (t) => {
+    const n = stops.length - 1, x = Math.min(n - 1e-6, t * n), i = Math.floor(x), f = x - i;
+    return [0, 1, 2].map((c) => stops[i][c] + (stops[i + 1][c] - stops[i][c]) * f);
+  };
+}
+const LUTS = {
+  gray: buildLUT((t) => [t, t, t]),
+  inferno: buildLUT(interp([[0,0,0.016],[0.157,0.043,0.329],[0.396,0.082,0.431],[0.624,0.165,0.388],
+    [0.831,0.282,0.259],[0.961,0.490,0.082],[0.980,0.757,0.153],[0.988,1,0.643]])),
+  turbo: buildLUT(interp([[0.19,0.07,0.23],[0.27,0.46,0.92],[0.11,0.81,0.84],[0.38,0.99,0.42],
+    [0.82,0.91,0.2],[0.99,0.6,0.15],[0.89,0.25,0.04],[0.48,0.02,0.01]])),
+};
+
+// ---------- camera ----------
+let stream = null;
+async function openCamera(deviceId) {
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: deviceId ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+                    : { width: { ideal: 1280 }, height: { ideal: 720 } },
+    audio: false,
+  });
+  video.srcObject = stream;
+  await video.play();
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+  const current = stream.getVideoTracks()[0].getSettings().deviceId;
+  ui.camera.innerHTML = devices.map((d, i) =>
+    `<option value="${d.deviceId}" ${d.deviceId === current ? 'selected' : ''}>${d.label || `Camera ${i + 1}`}</option>`).join('');
+}
+ui.camera.addEventListener('change', () => openCamera(ui.camera.value).catch((e) => status(`Camera error: ${e.message}`)));
+
+// ---------- model ----------
+let model = null, backendName = '';
+async function loadModel() {
+  const candidates = [];
+  if (navigator.gpu) {
+    let hasF16 = false;
+    try { const a = await navigator.gpu.requestAdapter(); hasF16 = !!a && a.features.has('shader-f16'); if (!a) throw 0;
+      if (hasF16) candidates.push({ device: 'webgpu', dtype: 'fp16', label: 'GPU (WebGPU fp16)' });
+      candidates.push({ device: 'webgpu', dtype: 'fp32', label: 'GPU (WebGPU)' });
+    } catch { /* no usable adapter */ }
+  }
+  candidates.push({ device: 'wasm', dtype: 'q8', label: 'CPU (WASM, slower)' });
+  candidates.push({ device: 'wasm', dtype: 'fp32', label: 'CPU (WASM, slower)' });
+
+  const files = {};
+  const progress_callback = (p) => {
+    if (p.status === 'progress' && p.total) {
+      files[p.file] = [p.loaded, p.total];
+      const [l, t] = Object.values(files).reduce((a, [x, y]) => [a[0] + x, a[1] + y], [0, 0]);
+      progress(l / t);
+      status(`Downloading depth model… ${(l / 1e6).toFixed(0)} / ${(t / 1e6).toFixed(0)} MB`);
+    }
+  };
+
+  let lastErr;
+  for (const c of candidates) {
+    try {
+      status(`Loading model on ${c.label}…`);
+      const m = await AutoModel.from_pretrained(MODEL_ID, { device: c.device, dtype: c.dtype, progress_callback });
+      status(`Warming up ${c.label}…`);
+      const w = 14 * 10, h = 14 * 8;
+      await m({ pixel_values: new Tensor('float32', new Float32Array(3 * w * h), [1, 3, h, w]) });
+      model = m; backendName = c.label;
+      return;
+    } catch (e) {
+      console.warn(`Backend ${c.device}/${c.dtype} failed`, e);
+      lastErr = e;
+    }
+  }
+  throw lastErr ?? new Error('No backend available');
+}
+
+// ---------- TouchDesigner link (WebSocket -> TD Web Server DAT) ----------
+// Binary packet: 'DPTH' | kind u8 (0 depth, 1 camera) | channels u8 | 2 pad | width u16 LE | height u16 LE | pixels (row 0 = top)
+// Text packet: JSON stats { presence, cx, cy, fps }
+let ws = null, wsTimer = null, lastCam = null;
+const tdState = (t) => { $('tdState').textContent = t; };
+function tdConnect() {
+  clearTimeout(wsTimer);
+  if (!ui.tdOn.checked) return;
+  let sock;
+  try { sock = new WebSocket(ui.tdUrl.value.trim()); } catch { tdState('bad address'); return; }
+  sock.binaryType = 'arraybuffer';
+  ws = sock;
+  tdState('connecting…');
+  sock.onopen = () => { if (ws === sock) tdState('connected'); };
+  sock.onclose = () => {
+    if (ws !== sock) return;
+    ws = null;
+    tdState(ui.tdOn.checked ? 'waiting for TD…' : 'off');
+    if (ui.tdOn.checked) wsTimer = setTimeout(tdConnect, 1500);
+  };
+}
+function tdDisconnect() {
+  clearTimeout(wsTimer);
+  const sock = ws; ws = null;
+  if (sock) sock.close();
+  tdState('off');
+}
+ui.tdOn.addEventListener('change', () => (ui.tdOn.checked ? tdConnect() : tdDisconnect()));
+ui.tdUrl.addEventListener('change', () => { if (ui.tdOn.checked) { tdDisconnect(); tdConnect(); } });
+function tdPacket(kind, channels, w, h, pixels) {
+  const buf = new Uint8Array(12 + pixels.length);
+  buf.set([68, 80, 84, 72]); // 'DPTH'
+  buf[4] = kind; buf[5] = channels;
+  const dv = new DataView(buf.buffer);
+  dv.setUint16(8, w, true); dv.setUint16(10, h, true);
+  buf.set(pixels, 12);
+  return buf;
+}
+function tdSend(depthBytes, w, h, stats) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  if (ws.bufferedAmount > 4e6) return; // TD is not keeping up: drop this frame
+  ws.send(tdPacket(0, 1, w, h, depthBytes));
+  if (ui.tdCam.checked && lastCam) {
+    const { px, w: cw, h: ch } = lastCam, n = cw * ch, rgb = new Uint8Array(n * 3);
+    for (let i = 0, j = 0, k = 0; i < n; i++, j += 4, k += 3) { rgb[k] = px[j]; rgb[k + 1] = px[j + 1]; rgb[k + 2] = px[j + 2]; }
+    ws.send(tdPacket(1, 3, cw, ch, rgb));
+  }
+  ws.send(JSON.stringify(stats));
+}
+
+// ---------- per-frame processing ----------
+const MEAN = [0.485, 0.456, 0.406], STD = [0.229, 0.224, 0.225];
+let smoothed = null, smoothedW = 0, smoothedH = 0;
+let rangeLo = null, rangeHi = null;
+let lastFrameTime = performance.now(), fpsAvg = 0, msAvg = 0;
+
+function modelSize() {
+  const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
+  const long = Number(ui.res.value);
+  let w, h;
+  if (vw >= vh) { w = long; h = Math.round((long * vh / vw) / 14) * 14; }
+  else { h = long; w = Math.round((long * vw / vh) / 14) * 14; }
+  return [Math.max(14, w), Math.max(14, h)];
+}
+
+function frameToTensor(w, h) {
+  if (inCanvas.width !== w || inCanvas.height !== h) { inCanvas.width = w; inCanvas.height = h; }
+  inCtx.save();
+  if (ui.mirror.checked) { inCtx.translate(w, 0); inCtx.scale(-1, 1); }
+  inCtx.drawImage(video, 0, 0, w, h);
+  inCtx.restore();
+  const px = inCtx.getImageData(0, 0, w, h).data;
+  lastCam = { px, w, h };
+  const n = w * h, data = new Float32Array(3 * n);
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    data[i] = (px[j] / 255 - MEAN[0]) / STD[0];
+    data[n + i] = (px[j + 1] / 255 - MEAN[1]) / STD[1];
+    data[2 * n + i] = (px[j + 2] / 255 - MEAN[2]) / STD[2];
+  }
+  return new Tensor('float32', data, [1, 3, h, w]);
+}
+
+function render(depth, w, h) {
+  const n = w * h;
+  // temporal smoothing per pixel
+  const a = Number(ui.smooth.value);
+  if (!smoothed || smoothedW !== w || smoothedH !== h) { smoothed = Float32Array.from(depth); smoothedW = w; smoothedH = h; }
+  else for (let i = 0; i < n; i++) smoothed[i] = smoothed[i] * a + depth[i] * (1 - a);
+
+  // robust range: 2nd and 98th percentile from a sample, eased over time so brightness doesn't flicker
+  const sample = [];
+  const step = Math.max(1, Math.floor(n / 4000));
+  for (let i = 0; i < n; i += step) sample.push(smoothed[i]);
+  sample.sort((x, y) => x - y);
+  const lo = sample[Math.floor(sample.length * 0.02)], hi = sample[Math.floor(sample.length * 0.98)];
+  if (rangeLo === null) { rangeLo = lo; rangeHi = hi; }
+  else { rangeLo += (lo - rangeLo) * 0.15; rangeHi += (hi - rangeHi) * 0.15; }
+  const span = Math.max(1e-6, rangeHi - rangeLo);
+
+  if (outCanvas.width !== w || outCanvas.height !== h) { outCanvas.width = w; outCanvas.height = h; }
+  const img = outCtx.createImageData(w, h), out = img.data;
+  const view = ui.view.value, invert = ui.invert.checked, clipFar = ui.clipFar.checked;
+  const near = Number(ui.near.value), far = Number(ui.far.value), gamma = Number(ui.gamma.value);
+  const lut = LUTS[view] || LUTS.gray;
+  let inZone = 0, sumX = 0, sumY = 0;
+  const depthBytes = new Uint8Array(n);
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    // model output is inverse depth: higher = closer. v = 1 nearest, 0 farthest
+    let v = (smoothed[i] - rangeLo) / span;
+    v = v < 0 ? 0 : v > 1 ? 1 : v;
+    depthBytes[i] = (v * 255) | 0;
+    const zone = v >= far && v <= near;
+    if (zone) { inZone++; sumX += i % w; sumY += (i / w) | 0; }
+    if (view === 'mask') {
+      let m = zone ? 255 : 0;
+      if (invert) m = 255 - m;
+      out[j] = out[j + 1] = out[j + 2] = m;
+    } else {
+      if (clipFar && v < far) v = 0;
+      else if (clipFar) v = (v - far) / Math.max(1e-6, 1 - far);
+      v = Math.pow(v, gamma);
+      if (invert) v = 1 - v;
+      const k = (v * 255) | 0, l = k * 3;
+      out[j] = lut[l]; out[j + 1] = lut[l + 1]; out[j + 2] = lut[l + 2];
+    }
+    out[j + 3] = 255;
+  }
+  outCtx.putImageData(img, 0, 0);
+  $('presence').textContent = `${((inZone / n) * 100).toFixed(1)}%`;
+  window.depthPresence = inZone / n; // handy for scripting / other tabs
+  // centre of the near zone, 0..1, origin top-left (-1 when nobody is in the zone)
+  tdSend(depthBytes, w, h, {
+    presence: inZone / n,
+    cx: inZone ? sumX / inZone / w : -1,
+    cy: inZone ? sumY / inZone / h : -1,
+    fps: fpsAvg,
+  });
+
+  fitCanvas(depthView, w, h);
+  dctx.imageSmoothingEnabled = true; dctx.imageSmoothingQuality = 'high';
+  dctx.drawImage(outCanvas, 0, 0, depthView.width, depthView.height);
+
+  if (ui.split.checked) {
+    fitCanvas(camView, w, h);
+    cctx.save();
+    if (ui.mirror.checked) { cctx.translate(camView.width, 0); cctx.scale(-1, 1); }
+    cctx.drawImage(video, 0, 0, camView.width, camView.height);
+    cctx.restore();
+  }
+}
+
+function fitCanvas(c, w, h) {
+  // keep the canvas at the source aspect ratio, sized to the screen, for crisp scaling
+  const rect = c.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const scale = Math.min(rect.width / w, rect.height / h);
+  const cw = Math.max(1, Math.round(w * scale * dpr)), ch = Math.max(1, Math.round(h * scale * dpr));
+  if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
+}
+
+let running = false;
+async function loop() {
+  while (running) {
+    if (video.readyState >= 2) {
+      const [w, h] = modelSize();
+      const t0 = performance.now();
+      const pixel_values = frameToTensor(w, h);
+      const { predicted_depth } = await model({ pixel_values });
+      const dims = predicted_depth.dims, oh = dims[dims.length - 2], ow = dims[dims.length - 1];
+      const depth = predicted_depth.data; // Float32Array (or fp16 promoted by ORT)
+      render(depth instanceof Float32Array ? depth : Float32Array.from(depth), ow, oh);
+      predicted_depth.dispose?.();
+      const t1 = performance.now();
+      msAvg = msAvg ? msAvg * 0.9 + (t1 - t0) * 0.1 : t1 - t0;
+      const dt = t1 - lastFrameTime; lastFrameTime = t1;
+      fpsAvg = fpsAvg ? fpsAvg * 0.9 + (1000 / dt) * 0.1 : 1000 / dt;
+      $('fps').textContent = fpsAvg.toFixed(1);
+      $('ms').textContent = msAvg.toFixed(0);
+      $('dims').textContent = `${ow}×${oh}`;
+    }
+    await new Promise(requestAnimationFrame);
+  }
+}
+
+$('startBtn').addEventListener('click', async () => {
+  const btn = $('startBtn');
+  if (running) { running = false; btn.textContent = 'Start'; status('Paused.'); return; }
+  btn.disabled = true;
+  try {
+    if (!model) await loadModel();
+    if (!stream) { status('Opening camera…'); await openCamera(); }
+    $('backend').textContent = backendName;
+    progress(1);
+    status(`Running on ${backendName}.`);
+    running = true; btn.textContent = 'Pause';
+    loop().catch((e) => { running = false; btn.textContent = 'Start'; status(`Error: ${e.message}`); console.error(e); });
+  } catch (e) {
+    console.error(e);
+    status(e.name === 'NotAllowedError' ? 'Camera permission was refused. Allow the camera in the browser and press Start again.'
+         : `Could not start: ${e.message}`);
+  } finally { btn.disabled = false; }
+});
+
+// ---------- controls ----------
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen();
+}
+function savePNG() {
+  const a = document.createElement('a');
+  a.download = `depth-${new Date().toISOString().replace(/[:.]/g, '-')}.png`;
+  a.href = depthView.toDataURL('image/png'); a.click();
+}
+$('fsBtn').onclick = toggleFullscreen;
+$('snapBtn').onclick = savePNG;
+$('hideBtn').onclick = () => document.body.classList.toggle('hide-ui');
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'SELECT' || e.metaKey || e.ctrlKey) return;
+  const k = e.key.toLowerCase();
+  if (k === 'f') toggleFullscreen();
+  else if (k === 'h') document.body.classList.toggle('hide-ui');
+  else if (k === 's') savePNG();
+  else if (k === 'm') { ui.view.selectedIndex = (ui.view.selectedIndex + 1) % ui.view.options.length; }
+});
+
+if (!navigator.mediaDevices?.getUserMedia) status('This browser cannot open the camera here. Use Chrome or Edge.');
+else if (!navigator.gpu) status('No WebGPU in this browser, so it will run on the CPU (slower). Chrome or Edge is best.\nPress Start.');
+</script>
+</body>
+</html>

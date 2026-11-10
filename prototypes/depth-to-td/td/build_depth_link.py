@@ -136,20 +136,23 @@ def onCook(scriptOp):
 	rng = s['rng']
 	t = absTime.seconds
 
-	depth = parent().fetch('depth', None, search=False)
+	# depth comes from the depth_source TOP: red channel, 0..1, 1 = closest.
+	# Feed it from depth_in (browser) now, from a Kinect TOP later.
+	src = op('depth_source')
+	depth = src.numpyArray(delayed=True) if src is not None else None
 	img = np.zeros((H, W, 4), np.float32)
 	img[..., 3] = 1.0
 
 	near_xy = None
-	if depth is not None:
+	if depth is not None and depth.size:
 		d = depth[..., 0]
 		dh, dw = d.shape
 		# faint forest-coloured silhouette of the depth image as background
 		ys = (np.arange(H) * dh // H)
 		xs = (np.arange(W) * dw // W)
-		bg = d[ys][:, xs].astype(np.float32) / 255.0
+		bg = np.clip(d[ys][:, xs], 0.0, 1.0).astype(np.float32)
 		img[..., :3] = bg[..., None] * FOREST
-		ny, nx = np.nonzero(d >= NEAR * 255)
+		ny, nx = np.nonzero(d >= NEAR)
 		if len(nx) >= MIN_PRESENCE * d.size:
 			near_xy = np.stack([(nx + 0.5) / dw, (ny + 0.5) / dh], axis=1).astype(np.float32)
 
@@ -235,6 +238,9 @@ stats = make(constantCHOP, 'stats', 2, 0,
 # depth + camera images
 make(textDAT, 'depth_script', 0, 1, image_script('depth'))
 depth_in = make(scriptTOP, 'depth_in', 1, 1, callbacks='depth_script')
+# the one place the fireflies read depth from: swap its input for a Kinect later
+depth_source = make(nullTOP, 'depth_source', 2, 1)
+wire(depth_in, depth_source)
 make(textDAT, 'cam_script', 0, 2, image_script('cam'))
 cam_in = make(scriptTOP, 'cam_in', 1, 2, callbacks='cam_script')
 

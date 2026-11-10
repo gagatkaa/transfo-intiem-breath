@@ -104,6 +104,7 @@ import numpy as np
 
 W, H = 960, 540          # output size (free TD licence: keep each image <= 1280x1280)
 COUNT = 400              # number of fireflies
+DOT = 2                  # size of one firefly in pixels (glow size is the "size" of the glow Blur TOP)
 NEAR = 0.55              # depth 0..1 (1 = closest) that counts as "someone is here"
 MIN_PRESENCE = 0.01      # share of the image that must be "near" before fireflies react
 PULL = 0.0025            # how strongly fireflies fly to a visitor
@@ -177,11 +178,12 @@ def onCook(scriptOp):
 	glow = 0.5 + 0.5 * np.sin(t * s['rate'] * 2.0 + s['phase'])
 	bright = (0.25 + 0.55 * glow + 0.2 * breath) * (1.3 if near_xy is not None else 0.8)
 
-	px = np.clip((pos[:, 0] * (W - 2)).astype(int), 0, W - 2)
-	py = np.clip((pos[:, 1] * (H - 2)).astype(int), 0, H - 2)
+	dot = max(1, int(DOT))
+	px = np.clip((pos[:, 0] * (W - dot)).astype(int), 0, W - dot)
+	py = np.clip((pos[:, 1] * (H - dot)).astype(int), 0, H - dot)
 	rgb = bright[:, None] * COLOR
-	for oy in (0, 1):
-		for ox in (0, 1):
+	for oy in range(dot):
+		for ox in range(dot):
 			np.add.at(img[..., :3], (py + oy, px + ox), rgb)
 
 	np.clip(img, 0.0, 1.0, out=img)

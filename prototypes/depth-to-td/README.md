@@ -44,7 +44,7 @@ The near zone uses the page's **Near/Far cut-off** sliders. `stats` in TD gives 
 
 ## Tuning
 
-At the top of the `ff_script` DAT: `COUNT`, `NEAR` (depth that counts as a person), `PULL`, `WANDER`, `BREATH_SECONDS`, colours and output size (960×540). Glow strength is the `size` parameter on `glow`.
+At the top of the `ff_script` DAT: `COUNT` (how many), `DOT` (size in pixels), `NEAR` (depth that counts as a person), `PULL`, `WANDER`, `BREATH_SECONDS`, colours and output size (960×540). Glow strength is the `size` parameter on `glow`.
 
 ## Switching to the Kinect
 

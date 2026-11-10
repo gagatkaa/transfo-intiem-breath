@@ -105,7 +105,7 @@ import numpy as np
 
 W, H = 960, 540          # output size (free TD licence: keep each image <= 1280x1280)
 COUNT = 400              # number of fireflies
-DOT = 2                  # size of one firefly in pixels (glow size is the "size" of the glow Blur TOP)
+DOT = 2                  # default firefly size in px; the "Firefly size" slider on depth_link overrides this
 NEAR = 0.55              # depth 0..1 (1 = closest) that counts as "someone is here"
 MIN_PRESENCE = 0.01      # share of the image that must be "near" before fireflies react
 PULL = 0.0025            # how strongly fireflies fly to a visitor
@@ -194,13 +194,22 @@ def onCook(scriptOp):
 	glow = 0.5 + 0.5 * np.sin(t * s['rate'] * 2.0 + s['phase'])
 	bright = (0.25 + 0.55 * glow + 0.2 * breath) * (1.3 if near_xy is not None else 0.8)
 
+	# paint each firefly as one pixel, then grow it into a DOT x DOT square
+	# (box sum via cumulative sums, so big sizes stay fast)
 	dot = max(1, int(DOT))
-	px = np.clip((pos[:, 0] * (W - dot)).astype(int), 0, W - dot)
-	py = np.clip((pos[:, 1] * (H - dot)).astype(int), 0, H - dot)
-	rgb = bright[:, None] * COLOR
-	for oy in range(dot):
-		for ox in range(dot):
-			np.add.at(img[..., :3], (py + oy, px + ox), rgb)
+	px = np.clip((pos[:, 0] * (W - 1)).astype(int), 0, W - 1)
+	py = np.clip((pos[:, 1] * (H - 1)).astype(int), 0, H - 1)
+	layer = np.zeros((H, W, 3), np.float32)
+	np.add.at(layer, (py, px), bright[:, None] * COLOR)
+	if dot > 1:
+		for axis in (0, 1):
+			c = np.cumsum(layer, axis=axis)
+			layer = c.copy()
+			if axis == 0:
+				layer[dot:] -= c[:-dot]
+			else:
+				layer[:, dot:] -= c[:, :-dot]
+	img[..., :3] += layer
 
 	np.clip(img, 0.0, 1.0, out=img)
 	scriptOp.copyNumpyArray(img)
@@ -293,7 +302,7 @@ def slider(kind, name, label, default, lo, hi):
 	except Exception as e:
 		problems.append('slider %s: %s' % (name, e))
 slider('int', 'Count', 'Number of fireflies', 400, 1, 2000)
-slider('int', 'Dot', 'Firefly size (px)', 2, 1, 10)
+slider('int', 'Dot', 'Firefly size (px)', 2, 1, 40)
 slider('float', 'Glow', 'Glow size', 14, 0, 60)
 slider('float', 'Near', 'Near threshold (1 = closest)', 0.55, 0, 1)
 slider('float', 'Pull', 'Pull to visitors', 0.5, 0, 1)

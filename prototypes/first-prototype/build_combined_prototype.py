@@ -2,7 +2,8 @@
 #   - depth camera fireflies that gather around visitors (from depth-to-td)
 #   - one wall spread over several projectors with edge blending (from multi-projector)
 #   - 4 floor pads on an Arduino Pro Micro over USB serial (from arduino-buttons-to-td)
-#     Pad 1 = rabbit, Pad 2 = breath ripple, Pad 3 = glowing mushrooms, Pad 4 = firefly gather + burst
+#     Pad 1 = rabbit, Pad 2 = deer, Pad 3 = glowing mushrooms, Pad 4 = trees,
+#     all 4 together = the forest breathes in (fireflies gather) and out (burst)
 #
 # How to run (TouchDesigner 2023+, the free Non-Commercial licence is enough):
 #   1. Close the Arduino Serial Monitor and any other TD file that uses the Arduino.
@@ -156,8 +157,9 @@ DAMPING = 0.93           # 1 = no friction
 BREATH_SECONDS = 5.0     # length of one slow "breath" of light
 
 # --- where things are on the wall (share of the wall width, 0 = left, 1 = right) ---
-PAD_X = [0.2, 0.4, 0.6, 0.8]     # pad 1..4: where each pad's effect starts
+PAD_X = [0.2, 0.4, 0.6, 0.8]     # pad 1..4 dots on the floor; pad 3's mushrooms start here
 BUSH_X = [0.07, 0.93]            # the rabbit's two hiding bushes
+DEER_TREE_X = 0.36               # the big tree the deer hides behind
 GROUND = 0.12                    # height of the forest floor (slice heights)
 
 # --- pad 1: rabbit ---
@@ -168,17 +170,28 @@ HOP_LEN = 0.30           # length of one hop (slice heights)
 HOP_HEIGHT = 0.12        # height of one hop
 HOP_TIME = 0.42          # seconds per hop
 
-# --- pad 2: breath ripple ---
-RIPPLE_LIFE = 6.0        # seconds a ripple lives
+# --- pad 2: deer ---
+DEER_WALK = 0.60         # how far it walks out from behind the tree
+DEER_WALK_TIME = 3.0     # seconds to walk out (and back)
+DEER_STAND = 7.0         # seconds it stands and breathes (longer while the pad is held)
+DEER_BREATH = 4.0        # seconds per breath of the deer
 
 # --- pad 3: mushrooms ---
 GROW_TIME = 2.5          # seconds to fully grow while the pad is held
 FADE_TIME = 6.0          # seconds to fade out after release
 
-# --- pad 4: gather + burst ---
-GATHER_Y = 0.45          # height where fireflies gather
+# --- pad 4: trees ---
+TREES_ON = 1.5           # seconds for the trees to wake up while held
+TREES_OFF = 3.0          # seconds to calm down after release
+
+# --- all 4 pads: the forest breathes in, then out ---
+INHALE_TIME = 3.5        # seconds of breathing in (fireflies gather) before the burst
+REST_TIME = 2.5          # pause after a burst before the next breath, if all 4 are still held
+GATHER_Y = 0.5           # height where the fireflies gather (middle of the wall)
 GATHER_RADIUS = 0.25
-BURST = 0.045            # burst speed on release
+BURST = 0.05             # burst speed of the fireflies
+SPARKS = 900             # extra short-lived fireflies born in the burst
+SPARK_LIFE = 5.0         # seconds they live
 
 def onSetupParameters(scriptOp):
 	return
@@ -210,7 +223,7 @@ def _pads():
 			ch = chop.chan('pad%d' % (i + 1))
 			if ch is not None:
 				v = ch.eval()
-		if _get('Testpad%d' % (i + 1), 0):
+		if _get('Testpad%d' % (i + 1), 0) or _get('Testall', 0):
 			v = 1.0
 		vals[i] = 1 if v > 0.5 else 0
 	return vals
@@ -227,6 +240,10 @@ def _flies(wall_w):
 			'phase': rng.random(COUNT).astype(np.float32) * 6.2832,
 			'rate': (0.6 + rng.random(COUNT) * 0.8).astype(np.float32),
 			'rng': rng,
+			# burst sparks: position, velocity, age
+			'sp_pos': np.zeros((0, 2), np.float32),
+			'sp_vel': np.zeros((0, 2), np.float32),
+			'sp_age': np.zeros(0, np.float32),
 		}
 		parent().store('ff_state', s)
 	return s
@@ -239,7 +256,12 @@ def _fx():
 			# rabbit: hidden / peek / hop / rest
 			'r_mode': 'hidden', 'r_side': 0, 'r_x': None, 'r_lift': 0.0, 'r_dir': 1.0,
 			'r_stretch': 0.0, 'r_t': 0.0, 'r_from': 0.0, 'r_to': 0.0, 'r_wait': 0.0,
-			'rip_age': -1.0, 'grow': 0.0, 'gather': 0.0, 'flash': -1.0, 'together': 0.0,
+			# deer: hidden / out / stand / back
+			'd_mode': 'hidden', 'd_t': 0.0, 'd_x': None, 'd_alpha': 0.0, 'd_dir': 1.0,
+			'd_walk': 0.0, 'd_breath': 0.0,
+			'grow': 0.0, 'trees': 0.0,
+			# all 4 pads: idle / inhale / rest
+			'b_mode': 'idle', 'b_t': 0.0, 'gather': 0.0, 'flash': -1.0,
 		}
 		parent().store('fx_state', f)
 	return f
@@ -297,6 +319,41 @@ def _rabbit(f, dt, pressed, wall_w, rng):
 				# a short pause between hops, sometimes a longer look around
 				f['r_wait'] = 0.1 + 0.2 * rng.random() + (0.8 if rng.random() < 0.15 else 0.0)
 
+def _deer(f, dt, pressed, held, wall_w):
+	home = DEER_TREE_X * wall_w
+	if f['d_x'] is None:
+		f['d_x'] = home
+	if pressed and f['d_mode'] == 'hidden':
+		f['d_mode'] = 'out'
+		f['d_t'] = 0.0
+	mode = f['d_mode']
+	f['d_t'] += dt
+	if mode == 'out':
+		p = min(f['d_t'] / DEER_WALK_TIME, 1.0)
+		f['d_dir'] = 1.0
+		f['d_x'] = home + DEER_WALK * _ease(p)
+		f['d_alpha'] = _ease(p * 1.6)
+		f['d_walk'] += dt * 2.2 * (1.0 - 0.7 * p)
+		if p >= 1.0:
+			f['d_mode'] = 'stand'
+			f['d_t'] = 0.0
+	elif mode == 'stand':
+		# stands still and breathes; stays as long as someone is on the pad
+		if f['d_t'] >= DEER_STAND and not held:
+			f['d_mode'] = 'back'
+			f['d_t'] = 0.0
+	elif mode == 'back':
+		p = min(f['d_t'] / DEER_WALK_TIME, 1.0)
+		f['d_dir'] = -1.0
+		f['d_x'] = home + DEER_WALK * (1.0 - _ease(p))
+		f['d_alpha'] = 1.0 - _ease((p - 0.4) / 0.6)
+		f['d_walk'] += dt * 2.2 * (0.3 + 0.7 * p)
+		if p >= 1.0:
+			f['d_mode'] = 'hidden'
+			f['d_alpha'] = 0.0
+	# the chest rises and falls, slowly
+	f['d_breath'] = math.sin(absTime.seconds * 2 * math.pi / DEER_BREATH)
+
 def onCook(scriptOp):
 	_read_sliders()
 	wall_w = _wall_width()
@@ -310,19 +367,14 @@ def onCook(scriptOp):
 
 	pads = _pads()
 	down = [pads[i] == 1 and f['prev'][i] == 0 for i in range(4)]   # just pressed
-	up = [pads[i] == 0 and f['prev'][i] == 1 for i in range(4)]     # just released
 	f['prev'] = pads
+	all4 = sum(pads) == 4
 
 	# --- pad 1: the rabbit comes out of its bush and hops to the other bush ---
 	_rabbit(f, dt, down[0], wall_w, rng)
 
-	# --- pad 2: a slow ring of light breathes out from the pad ---
-	if down[1]:
-		f['rip_age'] = 0.0
-	elif f['rip_age'] >= 0:
-		f['rip_age'] += dt
-		if f['rip_age'] > RIPPLE_LIFE:
-			f['rip_age'] = -1.0
+	# --- pad 2: the deer steps out from behind the big tree, stands and breathes, walks back ---
+	_deer(f, dt, down[1], pads[1] == 1, wall_w)
 
 	# --- pad 3: glowing mushrooms grow while held, fade slowly after ---
 	if pads[2]:
@@ -330,22 +382,36 @@ def onCook(scriptOp):
 	else:
 		f['grow'] = max(0.0, f['grow'] - dt / FADE_TIME)
 
-	# --- pad 4: hold = fireflies gather (breathe in), release = burst (breathe out) ---
-	gx, gy = PAD_X[3] * wall_w, GATHER_Y
+	# --- pad 4: the trees sway and their leaves glow in a breathing rhythm while held ---
 	if pads[3]:
-		f['gather'] = min(1.0, f['gather'] + dt / 1.5)
+		f['trees'] = min(1.0, f['trees'] + dt / TREES_ON)
 	else:
-		f['gather'] = max(0.0, f['gather'] - dt / 0.4)
+		f['trees'] = max(0.0, f['trees'] - dt / TREES_OFF)
+
+	# --- all 4 pads: breathe in (fireflies gather, light swells), then breathe out (burst) ---
+	gx, gy = 0.5 * wall_w, GATHER_Y
+	burst = False
+	f['b_t'] += dt
+	if f['b_mode'] == 'idle':
+		if all4:
+			f['b_mode'] = 'inhale'
+			f['b_t'] = 0.0
+	elif f['b_mode'] == 'inhale':
+		f['gather'] = min(1.0, f['b_t'] / INHALE_TIME)
+		if f['b_t'] >= INHALE_TIME or not all4:
+			# breathe out: a full breath, or someone stepped off halfway
+			burst = f['gather'] > 0.25
+			f['b_mode'] = 'rest'
+			f['b_t'] = 0.0
+	elif f['b_mode'] == 'rest':
+		if f['b_t'] >= REST_TIME:
+			f['b_mode'] = 'idle'
+	if f['b_mode'] != 'inhale':
+		f['gather'] = max(0.0, f['gather'] - dt / 0.3)
 	if f['flash'] >= 0:
 		f['flash'] += dt
-		if f['flash'] > 2.0:
+		if f['flash'] > 3.0:
 			f['flash'] = -1.0
-
-	# --- 3 or 4 pads at once: the whole forest takes one big shared breath ---
-	if sum(pads) >= 3:
-		f['together'] = min(1.0, f['together'] + dt / 1.5)
-	else:
-		f['together'] = max(0.0, f['together'] - dt / 3.0)
 
 	# --- firefly movement (same as depth-to-td, positions in wall units) ---
 	src = op('depth_source')
@@ -360,22 +426,30 @@ def onCook(scriptOp):
 
 	pos, vel, target = s['pos'], s['vel'], s['target']
 	pull = PULL
-	if pads[3]:
-		# everyone flies to the gather point
+	if f['b_mode'] == 'inhale':
+		# everyone flies to the middle of the wall, closer and closer
 		ang = rng.random(COUNT) * 6.2832
-		rad = np.sqrt(rng.random(COUNT)) * GATHER_RADIUS * (1.2 - 0.6 * f['gather'])
+		rad = np.sqrt(rng.random(COUNT)) * GATHER_RADIUS * (1.3 - 0.7 * f['gather'])
 		pick = rng.random(COUNT) < 0.1
 		target[pick, 0] = gx + np.cos(ang[pick]) * rad[pick]
 		target[pick, 1] = gy + np.sin(ang[pick]) * rad[pick]
-		pull = PULL * 2.5
+		pull = PULL * (1.5 + 2.0 * f['gather'])
 	else:
-		if up[3]:
-			# burst: fling every firefly away from the gather point, then let them drift back
+		if burst:
+			# fling every firefly away from the middle, then let them drift back
 			away = pos - np.array([gx, gy], np.float32)
 			dist = np.maximum(np.linalg.norm(away, axis=1, keepdims=True), 1e-4)
-			push = BURST * (0.5 + rng.random((COUNT, 1))) * (0.6 + 0.6 * f['gather'])
+			push = BURST * (0.5 + rng.random((COUNT, 1)))
 			vel += (away / dist * push).astype(np.float32)
 			target[:] = (rng.random((COUNT, 2)) * scale).astype(np.float32)
+			# and many new short-lived fireflies are born, flying out over the whole wall
+			ang = rng.random(SPARKS) * 6.2832
+			speed = 0.012 + 0.05 * rng.random(SPARKS)
+			sv = np.stack([np.cos(ang) * speed * 1.6, np.sin(ang) * speed * 0.7], axis=1).astype(np.float32)
+			sp = np.tile(np.array([[gx, gy]], np.float32), (SPARKS, 1)) + sv * (8.0 * rng.random((SPARKS, 1))).astype(np.float32)
+			s['sp_pos'] = np.concatenate([s['sp_pos'], sp])
+			s['sp_vel'] = np.concatenate([s['sp_vel'], sv])
+			s['sp_age'] = np.concatenate([s['sp_age'], rng.random(SPARKS).astype(np.float32) * 0.3])
 			f['flash'] = 0.0
 		pick = rng.random(COUNT) < 0.02
 		if pick.any():
@@ -391,29 +465,52 @@ def onCook(scriptOp):
 	pos += vel
 	np.clip(pos, 0.0, scale, out=pos)
 
+	# sparks: slow down, drift, fade out
+	if len(s['sp_age']):
+		s['sp_vel'] *= 0.975
+		s['sp_vel'] += (rng.random(s['sp_vel'].shape).astype(np.float32) - 0.5) * WANDER
+		s['sp_vel'][:, 1] += 0.00008   # float up a little, like warm air
+		s['sp_pos'] += s['sp_vel']
+		s['sp_age'] += dt
+		keep = s['sp_age'] < SPARK_LIFE
+		s['sp_pos'], s['sp_vel'], s['sp_age'] = s['sp_pos'][keep], s['sp_vel'][keep], s['sp_age'][keep]
+
 	breath = 0.5 + 0.5 * math.sin(t * 2 * math.pi / BREATH_SECONDS)
 	glow = 0.5 + 0.5 * np.sin(t * s['rate'] * 2.0 + s['phase'])
 	bright = (0.25 + 0.55 * glow + 0.2 * breath) * (1.3 if near_xy is not None else 0.8)
-	bright = bright * (1.0 + 0.2 * f['gather'] + 0.6 * f['together'])
+	bright = bright * (1.0 + 0.6 * f['gather'])
 	if f['flash'] >= 0:
 		bright = bright * (1.0 + 1.5 * math.exp(-f['flash'] * 2.5))
 
-	# --- write the texture: row 0 = fireflies, row 1 = effect data ---
-	width = max(COUNT, 8)
+	nsp = len(s['sp_age'])
+	sp_bright = np.zeros(0, np.float32)
+	if nsp:
+		a = s['sp_age']
+		tw = 0.6 + 0.4 * np.sin(a * 9.0 + np.arange(nsp) * 1.7)
+		sp_bright = (np.exp(-a / (SPARK_LIFE * 0.35)) * tw * 0.9).astype(np.float32)
+
+	# --- write the texture: row 0 = fireflies + sparks, row 1 = effect data ---
+	total = COUNT + nsp
+	width = max(total, 16)
 	out = np.zeros((2, width, 4), np.float32)
 	out[0, :COUNT, 0] = pos[:, 0] / wall_w
 	out[0, :COUNT, 1] = pos[:, 1]
 	out[0, :COUNT, 2] = bright
+	if nsp:
+		out[0, COUNT:total, 0] = s['sp_pos'][:, 0] / wall_w
+		out[0, COUNT:total, 1] = s['sp_pos'][:, 1]
+		out[0, COUNT:total, 2] = sp_bright
 	out[0, :, 3] = 1.0
 	fx = out[1]
 	fx[0] = [f['r_x'], f['r_lift'], f['r_dir'], f['r_stretch']]
 	fx[1] = [BUSH_X[0] * wall_w, BUSH_X[1] * wall_w, GROUND, float(_get('Rabbitsize', 0.22))]
-	fx[2] = [PAD_X[1] * wall_w, f['rip_age'], RIPPLE_LIFE, 0.0]
-	fx[3] = [f['grow'], PAD_X[2] * wall_w, 0.0, 0.0]
+	fx[2] = [f['d_x'], f['d_alpha'], f['d_dir'], f['d_walk']]
+	fx[3] = [f['grow'], PAD_X[2] * wall_w, f['d_breath'], float(_get('Deersize', 0.42))]
 	fx[4] = [gx, gy, f['gather'], f['flash']]
 	fx[5] = [float(p) for p in pads]
-	fx[6] = [f['together'], 1.0 if _get('Showpads', 1) else 0.0, breath, 0.0]
+	fx[6] = [f['trees'], 1.0 if _get('Showpads', 1) else 0.0, breath, float(total)]
 	fx[7] = [PAD_X[0] * wall_w, PAD_X[1] * wall_w, PAD_X[2] * wall_w, PAD_X[3] * wall_w]
+	fx[8] = [DEER_TREE_X * wall_w, 0.0, 0.0, 0.0]
 	scriptOp.copyNumpyArray(out)
 	return
 '''.replace('__ASPECT__', repr(SLICE_W / SLICE_H)).replace('__PROJECTORS__', str(PROJECTORS))
@@ -469,6 +566,31 @@ float sdRabbit(vec2 q, float stretch) {
 	return d;
 }
 
+float sdSegment(vec2 p, vec2 a, vec2 b, float r) {
+	vec2 pa = p - a, ba = b - a;
+	float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+	return length(pa - ba * h) - r;
+}
+
+// placeholder deer, standing at the origin, about 1.1 units tall, facing +x
+// walk = walk cycle phase (legs swing), breath = -1..1 (chest rises and falls)
+float sdDeer(vec2 q, float walk, float breath) {
+	float d = sdEllipse(q - vec2(0.0, 0.62 + 0.006 * breath), vec2(0.42, 0.15 + 0.014 * breath));   // body
+	d = min(d, sdEllipse(q - vec2(0.24, 0.62), vec2(0.17, 0.16 + 0.02 * breath)));                   // chest
+	d = min(d, sdSegment(q, vec2(0.30, 0.68), vec2(0.45, 0.93), 0.055));                            // neck
+	d = min(d, sdEllipse(rot(q - vec2(0.50, 0.97), -0.35), vec2(0.10, 0.065)));                      // head
+	d = min(d, sdEllipse(rot(q - vec2(0.60, 0.92), -0.45), vec2(0.075, 0.04)));                      // snout
+	d = min(d, sdEllipse(rot(q - vec2(0.43, 1.06), 0.6), vec2(0.028, 0.07)));                        // ear
+	d = min(d, sdEllipse(rot(q - vec2(0.47, 1.07), 0.3), vec2(0.028, 0.07)));                        // ear
+	// four legs, swinging in pairs while walking
+	float s = 6.2832 * walk;
+	d = min(d, sdSegment(q, vec2(-0.30, 0.58), vec2(-0.30 + 0.07 * sin(s), 0.0), 0.028));
+	d = min(d, sdSegment(q, vec2(-0.24, 0.58), vec2(-0.24 - 0.07 * sin(s), 0.0), 0.028));
+	d = min(d, sdSegment(q, vec2(0.22, 0.58), vec2(0.22 - 0.07 * sin(s), 0.0), 0.026));
+	d = min(d, sdSegment(q, vec2(0.30, 0.58), vec2(0.30 + 0.07 * sin(s), 0.0), 0.026));
+	return d;
+}
+
 void main() {
 	vec2 uv = vUV.st;
 	float idx = uSlice.x;
@@ -488,26 +610,47 @@ void main() {
 	vec3 col = vec3(0.0);
 
 	if (mode == 0) {
-		vec4 rab = fx(0);      // x, lift, facing, stretch
+		vec4 rab = fx(0);      // rabbit: x, lift, facing, stretch
 		vec4 env = fx(1);      // bush A x, bush B x, ground y, rabbit size
-		vec4 rip = fx(2);      // x, age, life
-		vec4 mush = fx(3);     // grow, origin x
-		vec4 gat = fx(4);      // x, y, gather, flash age
+		vec4 deer = fx(2);     // deer: x, visibility, facing, walk phase
+		vec4 mush = fx(3);     // mushrooms grow, mushrooms origin x, deer breath (-1..1), deer size
+		vec4 gat = fx(4);      // all 4 pads: x, y, gather (breathe in), flash age (breathe out)
 		vec4 pads = fx(5);     // pad 1..4 pressed
-		vec4 misc = fx(6);     // together, show pad dots, breath
+		vec4 misc = fx(6);     // trees, show pad dots, forest breath (0..1), number of fireflies + sparks
 		vec4 padx = fx(7);     // x of pad 1..4
+		vec4 more = fx(8);     // x of the deer's tree
 		float ground = env.z;
-		float together = misc.x;
+		float trees = misc.x;
+		float breath = misc.z;
 
 		// --- background: placeholder dusk forest (Jan's forest replaces this later) ---
 		col = mix(vec3(0.01, 0.03, 0.02), vec3(0.04, 0.10, 0.07), uv.y);
+		// pad 4: trees sway and their leaves glow in a breathing rhythm
+		float leafGlow = trees * (0.35 + 0.65 * breath);
+		float halo = 0.0;
 		for (int i = 0; i < 14; i++) {
 			float fi = float(i);
 			float x = hash(fi + 1.0) * wallW;
 			float w = 0.03 + 0.06 * hash(fi + 20.0);
-			float trunk = 1.0 - smoothstep(w, w + 0.01, abs(g.x - x));
+			float swayAmt = 0.004 + 0.05 * trees;
+			float sway = swayAmt * sin(t * (0.6 + 0.3 * hash(fi + 30.0)) + fi * 1.3);
+			float trunk = 1.0 - smoothstep(w, w + 0.01, abs(g.x - x - sway * uv.y * uv.y));
 			col = mix(col, vec3(0.005, 0.012, 0.008), trunk * 0.9);
+			// canopy: a few leaf clusters around the top of each trunk
+			float leafD = 1e5;
+			for (int j = 0; j < 5; j++) {
+				float fj = float(j) + fi * 5.0;
+				vec2 c = vec2(x + sway + (hash(fj + 50.0) - 0.5) * 0.4, 0.80 + 0.22 * hash(fj + 60.0));
+				leafD = min(leafD, length(g - c) - (0.07 + 0.07 * hash(fj + 70.0)));
+			}
+			float leaves = fill(leafD, aa);
+			float speck = 0.8 + 0.2 * sin(g.x * 95.0 + fi) * sin(g.y * 80.0 - fi);
+			vec3 leafCol = mix(vec3(0.008, 0.022, 0.013), vec3(0.13, 0.36, 0.15) * speck, leafGlow * (0.6 + 0.4 * hash(fi + 80.0)));
+			col = mix(col, leafCol, leaves);
+			halo += exp(-max(leafD, 0.0) / 0.04) * (1.0 - leaves);
 		}
+		col += vec3(0.10, 0.30, 0.13) * halo * leafGlow * 0.08;
+
 		// forest floor
 		float floorLine = ground + 0.012 * sin(g.x * 9.0) + 0.006 * sin(g.x * 23.0);
 		col = mix(col, vec3(0.012, 0.022, 0.014), fill(g.y - floorLine, aa));
@@ -516,18 +659,28 @@ void main() {
 		float dep = texture(sTD2DInputs[1], vec2(g.x / wallW, uv.y)).r;
 		col += dep * vec3(0.03, 0.10, 0.06) * uFly.w;
 
-		// --- pad 2: breath ripple, two soft rings of light from the pad ---
-		if (rip.y >= 0.0) {
-			float age = rip.y;
-			float fade = 1.0 - smoothstep(0.0, rip.z, age);
-			float dist = length(g - vec2(rip.x, ground));
-			float r1 = age * 0.75;
-			float r2 = max(age - 0.6, 0.0) * 0.75;
-			float e1 = (dist - r1) / 0.035;
-			float e2 = (dist - r2) / 0.05;
-			float ring = exp(-e1 * e1) + 0.5 * exp(-e2 * e2);
-			float inside = (1.0 - smoothstep(r1 - 0.3, r1, dist)) * step(dist, r1) * 0.15;
-			col += vec3(0.55, 0.85, 1.0) * (ring * 0.5 + inside * 0.4) * fade;
+		// --- pad 2: the deer, behind its big tree ---
+		if (deer.y > 0.001) {
+			float dsize = mush.w;
+			vec2 dq = (g - vec2(deer.x, ground - 0.01)) / dsize;
+			dq.x *= deer.z;
+			float dd = sdDeer(dq, deer.w, mush.z) * dsize;
+			float body = fill(dd, aa);
+			vec3 coat = mix(vec3(0.16, 0.11, 0.07), vec3(0.38, 0.28, 0.18), clamp(dq.y, 0.0, 1.0));
+			col = mix(col, coat, body * deer.y);
+			float dtail = fill((length((dq - vec2(-0.43, 0.70)) / vec2(0.04, 0.06)) - 1.0) * 0.04 * dsize, aa);
+			col = mix(col, vec3(0.70, 0.66, 0.60), dtail * deer.y);
+			float deye = fill(length(dq - vec2(0.53, 0.99)) - 0.018, aa / dsize);
+			col = mix(col, vec3(0.02), deye * deer.y);
+			col += vec3(0.6, 0.5, 0.35) * exp(-max(dd, 0.0) / 0.006) * 0.06 * (1.0 - body) * deer.y;
+		}
+		// the deer's big tree (in front of the deer)
+		{
+			float x = more.x;
+			float sway = (0.003 + 0.03 * trees) * sin(t * 0.5 + 2.0);
+			float bark = abs(g.x - x - sway * uv.y * uv.y) - (0.13 - 0.03 * uv.y);
+			float roots = length((g - vec2(x, ground)) / vec2(2.2, 1.0)) - 0.10;
+			col = mix(col, vec3(0.004, 0.009, 0.006), fill(min(bark, roots), aa));
 		}
 
 		// --- pad 3: glowing mushrooms grow along the floor, starting at the pad ---
@@ -587,8 +740,11 @@ void main() {
 			col = mix(col, vec3(0.010, 0.030, 0.018) * leaves, fill(d * bushScale, aa));
 		}
 
-		// --- fireflies ---
-		int count = min(int(uFly.x + 0.5), textureSize(sTD2DInputs[0], 0).x);
+		// --- all 4 pads, breathing in: the whole forest slowly fills with light ---
+		col = col * (1.0 + 0.7 * gat.z) + vec3(0.02, 0.07, 0.05) * gat.z;
+
+		// --- fireflies (and the burst sparks) ---
+		int count = min(int(misc.w + 0.5), textureSize(sTD2DInputs[0], 0).x);
 		float r2 = max(uFly.y * uFly.y, 1e-7);
 		float h2 = max(uFly.z * uFly.z, 1e-7);
 		float cut = 9.0 * max(r2, h2);   // skip fireflies that are too far away to matter
@@ -603,17 +759,15 @@ void main() {
 		}
 		col += vec3(1.0, 0.82, 0.35) * light;
 
-		// --- pad 4: warm glow where the fireflies gather, and a flash on release ---
+		// --- all 4 pads: warm glow where the fireflies gather, then a wave of light on the exhale ---
 		float gd = length(g - gat.xy);
-		col += vec3(1.0, 0.75, 0.3) * gat.z * 0.25 * exp(-gd * gd / 0.03);
+		col += vec3(1.0, 0.75, 0.3) * gat.z * 0.3 * exp(-gd * gd / 0.05);
 		if (gat.w >= 0.0) {
-			float fr = gat.w * 1.2;
-			float e = (gd - fr) / 0.05;
-			col += vec3(1.0, 0.85, 0.5) * exp(-e * e) * exp(-gat.w * 2.0) * 0.6;
+			float fr = gat.w * 1.6;
+			float e = (gd - fr) / 0.08;
+			col += vec3(1.0, 0.85, 0.5) * exp(-e * e) * exp(-gat.w * 1.2) * 0.5;
+			col += vec3(0.25, 0.22, 0.12) * exp(-gat.w * 3.0);
 		}
-
-		// --- 3+ pads at once: the whole forest breathes in together ---
-		col = col * (1.0 + 0.5 * together) + vec3(0.02, 0.06, 0.045) * together * (0.6 + 0.4 * misc.z);
 
 		// --- test helper: small dots on the floor that light up while a pad is pressed ---
 		if (misc.y > 0.5) {
@@ -729,11 +883,13 @@ def control(page, kind, name, label, default, lo=None, hi=None, menu=None):
 pad_page = net.appendCustomPage('Pads')
 control(pad_page, 'str', 'Comport', 'Arduino COM port', SERIAL_PORT)
 control(pad_page, 'momentary', 'Testpad1', 'Test pad 1 (rabbit)', False)
-control(pad_page, 'momentary', 'Testpad2', 'Test pad 2 (breath ripple)', False)
+control(pad_page, 'momentary', 'Testpad2', 'Test pad 2 (deer)', False)
 control(pad_page, 'momentary', 'Testpad3', 'Test pad 3 (mushrooms, hold)', False)
-control(pad_page, 'momentary', 'Testpad4', 'Test pad 4 (gather, hold + let go)', False)
+control(pad_page, 'momentary', 'Testpad4', 'Test pad 4 (trees, hold)', False)
 control(pad_page, 'toggle', 'Showpads', 'Show pad dots on the floor', True)
+control(pad_page, 'toggle', 'Testall', 'Test all 4 pads together', False)
 control(pad_page, 'float', 'Rabbitsize', 'Rabbit size', 0.22, 0.08, 0.6)
+control(pad_page, 'float', 'Deersize', 'Deer size', 0.42, 0.15, 0.9)
 
 ff_page = net.appendCustomPage('Fireflies')
 control(ff_page, 'int', 'Count', 'Number of fireflies', 400, 1, MAX_FIREFLIES)
